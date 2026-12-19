@@ -324,6 +324,8 @@ PAGE = r"""<!doctype html>
 <style>
 :root{--bg:#f4f4f2;--card:#fff;--text:#1a1a1a;--muted:#6b6b6b;--line:#e2e2e0;--accent:#2f6fde;--ok:#2e7d32;--okbg:#e5f2e6;--bad:#c62828;--badbg:#fbe9e9}
 @media (prefers-color-scheme:dark){:root{--bg:#141414;--card:#1f1f1f;--text:#ececec;--muted:#9a9a9a;--line:#333;--accent:#6c9cf0;--ok:#81c784;--okbg:#1e3320;--bad:#ef9a9a;--badbg:#3a1f1f}}
+/* On the kiosk screen: always dark. */
+.local{--bg:#141414;--card:#1f1f1f;--text:#ececec;--muted:#9a9a9a;--line:#333;--accent:#6c9cf0;--ok:#81c784;--okbg:#1e3320;--bad:#ef9a9a;--badbg:#3a1f1f;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 main{max-width:480px;margin:0 auto;padding:16px}
 section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
@@ -345,6 +347,9 @@ button.primary{background:var(--text);color:var(--card);border-color:transparent
 .switch.on{background:var(--accent)}.switch.on::after{left:21px}
 .only-local{display:none}.local .only-local{display:flex}.local .remote-only{display:none}
 .local main{max-width:640px}
+#kb{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:8px;display:none;z-index:5}
+#kb.show{display:block}.kbrow{display:flex;gap:6px;max-width:900px;margin:0 auto 6px}
+#kb button{flex:1;height:52px;padding:0;font-size:18px}#kb .wide{flex:1.6}#kb .space{flex:4}#kb .on{background:var(--accent);color:#fff}
 </style></head><body><main>
 <section class="only-local row sp"><span>Kiosk settings</span><button class="primary" id="back">Back to dashboard</button></section>
 <section class="row sp"><div><h1>Kiosk</h1><div class="sub" id="host"></div></div><span class="pill" id="status">…</span></section>
@@ -377,7 +382,7 @@ button.primary{background:var(--text);color:var(--card);border-color:transparent
     <div class="btns"><button type="button" id="undo">Undo changes</button><button type="submit" class="primary">Save</button></div>
   </form>
 </section>
-</main><div id="toast" role="status"></div>
+</main><div id="kb" aria-label="On-screen keyboard"></div><div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
 const FIELDS = ["HA_LOCAL_URL","HA_REMOTE_URL","HA_DASHBOARD_PATH","KIOSK_SCALE","KIOSK_REFRESH","KIOSK_ROTATION"];
@@ -432,11 +437,52 @@ $("send").onclick = typeText;
 $("typetext").onkeydown = ev => { if (ev.key === "Enter"){ ev.preventDefault(); typeText(); } };
 document.querySelectorAll("[data-key]").forEach(b => b.onclick = async () => { try{ await api("/api/action", {action:"key", key:b.dataset.key}); }catch(e){ toast(e.error); } shot(600); });
 const LOCAL = document.body.classList.contains("local");
+// Simple on-screen keyboard for the kiosk screen, which has no keyboard of its own.
+function keyboard(){
+  const kb = $("kb"), rows = ["1234567890", "qwertyuiop", "asdfghjkl", "\u21e7zxcvbnm\u232b", ":/.-_ \u2713"];
+  let field = null, shift = false;
+  const label = c => ({"\u21e7":"\u21e7", "\u232b":"\u232b", " ":"Space", "\u2713":"Done"}[c] || (shift ? c.toUpperCase() : c));
+  function draw(){
+    kb.innerHTML = "";
+    for (const r of rows){
+      const row = document.createElement("div"); row.className = "kbrow";
+      for (const c of r){
+        const b = document.createElement("button"); b.type = "button"; b.dataset.k = c; b.textContent = label(c);
+        if (c === " ") b.className = "space"; else if ("\u21e7\u232b\u2713".includes(c)) b.className = "wide";
+        if (c === "\u21e7" && shift) b.classList.add("on");
+        row.append(b);
+      }
+      kb.append(row);
+    }
+  }
+  function press(k){
+    if (!field) return;
+    if (k === "\u2713"){ field.blur(); return; }
+    if (k === "\u21e7"){ shift = !shift; draw(); return; }
+    const a = field.selectionStart, z = field.selectionEnd;
+    if (k === "\u232b"){ if (a === z && a > 0) field.setRangeText("", a - 1, a, "end"); else field.setRangeText("", a, z, "end"); }
+    else { field.setRangeText(shift ? k.toUpperCase() : k, a, z, "end"); if (shift){ shift = false; draw(); } }
+    field.dispatchEvent(new Event("input", {bubbles:true}));
+  }
+  // pointerdown + preventDefault keeps the text box focused while keys are pressed.
+  kb.addEventListener("pointerdown", ev => { ev.preventDefault(); const b = ev.target.closest("button"); if (b) press(b.dataset.k); });
+  document.addEventListener("focusin", ev => {
+    if (ev.target.matches("input[type=text],input[type=password]")){
+      field = ev.target; field.setAttribute("inputmode", "none"); draw(); kb.classList.add("show");
+      document.querySelector("main").style.paddingBottom = kb.offsetHeight + 16 + "px";
+      field.scrollIntoView({block:"center"});
+    }
+  });
+  document.addEventListener("focusout", () => setTimeout(() => {
+    if (!document.activeElement.matches("input[type=text],input[type=password]")){ kb.classList.remove("show"); field = null; document.querySelector("main").style.paddingBottom = ""; }
+  }, 0));
+}
 refresh(true); setInterval(refresh, 5000);
 if (LOCAL){
   // On the kiosk's own screen: back to the dashboard on request, or after 3 minutes untouched.
   const back = () => api("/api/action", {action:"close_panel"}).catch(()=>{});
   $("back").onclick = back;
+  keyboard();
   let last = Date.now();
   ["pointerdown","keydown","input"].forEach(t => addEventListener(t, () => last = Date.now(), true));
   setInterval(() => { if (Date.now() - last > 180000) back(); }, 10000);
