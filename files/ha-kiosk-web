@@ -2,10 +2,11 @@
 """Web settings page for the Home Assistant kiosk, so it can be managed from a phone or PC.
 
 Runs as root inside the kiosk container (ha-kiosk-web.service), port 8099, password protected.
+On the kiosk itself (three-finger hold, ha-kiosk-gesture) it opens without a password.
   ha-kiosk-web                   run the server
   ha-kiosk-web --set-password    set a new password (random one if none given), prints it
 """
-import base64, glob, hashlib, hmac, json, os, re, secrets, socket, subprocess, sys
+import base64, glob, hashlib, hmac, json, os, re, secrets, socket, subprocess, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = "/etc/ha-kiosk.conf"
@@ -22,6 +23,7 @@ VALID = {
     "KIOSK_SCALE": (r"([0-9](\.[0-9]{1,2})?)?", "Enter a zoom like 1.5"),
     "KIOSK_ROTATION": (r"auto|normal|left|right|inverted", "Pick a rotation"),
 }
+PANEL_DIR = "/home/kiosk/.config/ha-kiosk-panel"  # profile of the on-screen settings page
 AS_KIOSK = ["runuser", "-u", "kiosk", "--", "env", "DISPLAY=:0", "XAUTHORITY=/home/kiosk/.Xauthority"]
 
 
@@ -111,12 +113,25 @@ def save(body):
     return 200, {"message": "Saved"}
 
 
+def close_panel():
+    """Close the settings page shown on the kiosk's own screen, if it is open."""
+    if run(["pkill", "-f", PANEL_DIR])[0] == 0:
+        time.sleep(0.5)  # let the dashboard window take focus back
+        return True
+    return False
+
+
 def action(body):
     name = body.get("action")
+    if name == "close_panel":
+        close_panel()
+        return 200, {}
     if name == "reload":
+        close_panel()
         ok = run(AS_KIOSK + ["xdotool", "key", "--clearmodifiers", "F5"])[0] == 0
         return (200, {"message": "Page reloaded"}) if ok else (409, {"error": "The kiosk screen isn't running."})
     if name == "restart":
+        close_panel()
         run(["systemctl", "restart", "--no-block", "ha-kiosk"])
         return 200, {"message": "Kiosk restarting"}
     if name in ("screen_on", "screen_off"):
@@ -191,8 +206,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
     def authorized(self):
-        if check_password(self.headers.get("Authorization", "")):
+        # The kiosk's own screen has no keyboard for a password, and only it can connect from 127.0.0.1.
+        if self.local() or check_password(self.headers.get("Authorization", "")):
             return True
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="Kiosk", charset="UTF-8"')
@@ -204,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if self.path == "/":
-            self.send(200, PAGE, "text/html")
+            self.send(200, PAGE.replace("<body>", '<body class="local">') if self.local() else PAGE, "text/html")
         elif self.path == "/api/state":
             self.send(200, state())
         elif self.path.startswith("/api/screen"):
@@ -267,7 +286,10 @@ button.primary{background:var(--text);color:var(--card);border-color:transparent
 .switch{width:44px;height:26px;border-radius:13px;background:var(--line);position:relative;border:0;padding:0}
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .15s}
 .switch.on{background:var(--accent)}.switch.on::after{left:21px}
+.only-local{display:none}.local .only-local{display:flex}.local .remote-only{display:none}
+.local main{max-width:640px}
 </style></head><body><main>
+<section class="only-local row sp"><span>Kiosk settings</span><button class="primary" id="back">Back to dashboard</button></section>
 <section class="row sp"><div><h1>Kiosk</h1><div class="sub" id="host"></div></div><span class="pill" id="status">…</span></section>
 <section>
   <h2>Screen</h2>
@@ -275,7 +297,7 @@ button.primary{background:var(--text);color:var(--card);border-color:transparent
   <div id="blrow" style="margin-top:12px"><div class="row sp"><span>Brightness</span><span id="blval"></span></div><input type="range" id="bl" min="5" max="100" step="1"></div>
   <div class="btns"><button id="reload">Reload page</button><button id="restart">Restart kiosk</button></div>
 </section>
-<section>
+<section class="remote-only">
   <h2>Kiosk screen</h2>
   <img id="shot" alt="Kiosk screen. Tap to tap the kiosk there." style="width:100%;border:1px solid var(--line);border-radius:8px;display:block;background:#000;min-height:60px;cursor:crosshair">
   <div class="sub" style="margin-top:6px">Tap the picture to tap the kiosk there. Text below is typed into whatever is selected on the kiosk.</div>
@@ -351,7 +373,16 @@ async function typeText(){ const t = $("typetext").value; if (!t){ toast("Enter 
 $("send").onclick = typeText;
 $("typetext").onkeydown = ev => { if (ev.key === "Enter"){ ev.preventDefault(); typeText(); } };
 document.querySelectorAll("[data-key]").forEach(b => b.onclick = async () => { try{ await api("/api/action", {action:"key", key:b.dataset.key}); }catch(e){ toast(e.error); } shot(600); });
-refresh(true); setInterval(refresh, 5000); shot(); setInterval(() => { if (!document.hidden) shot(); }, 10000);
+const LOCAL = document.body.classList.contains("local");
+refresh(true); setInterval(refresh, 5000);
+if (LOCAL){
+  // On the kiosk's own screen: back to the dashboard on request, or after 3 minutes untouched.
+  const back = () => api("/api/action", {action:"close_panel"}).catch(()=>{});
+  $("back").onclick = back;
+  let last = Date.now();
+  ["pointerdown","keydown","input"].forEach(t => addEventListener(t, () => last = Date.now(), true));
+  setInterval(() => { if (Date.now() - last > 180000) back(); }, 10000);
+} else { shot(); setInterval(() => { if (!document.hidden) shot(); }, 10000); }
 </script></body></html>"""
 
 

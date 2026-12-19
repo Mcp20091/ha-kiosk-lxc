@@ -47,7 +47,7 @@ Section "ServerFlags"
 EndSection
 XORG
 
-install -m 755 /root/ha-kiosk-files/ha-kiosk /root/ha-kiosk-files/ha-kiosk-rotate /root/ha-kiosk-files/ha-kiosk-web /usr/local/bin/
+install -m 755 /root/ha-kiosk-files/ha-kiosk /root/ha-kiosk-files/ha-kiosk-rotate /root/ha-kiosk-files/ha-kiosk-web /root/ha-kiosk-files/ha-kiosk-gesture /usr/local/bin/
 # Rotation state: kiosk user records what's on screen; root sets the mode via ha-kiosk-rotate.
 install -d -o kiosk -g kiosk /var/lib/ha-kiosk
 
@@ -80,9 +80,22 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+# Three fingers held on the touchscreen open the settings page on the kiosk's own screen.
+cat > /etc/systemd/system/ha-kiosk-gesture.service <<'UNIT'
+[Unit]
+Description=Home Assistant kiosk: three-finger hold opens the settings page
+
+[Service]
+ExecStart=/usr/local/bin/ha-kiosk-gesture
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 [[ -e /etc/ha-kiosk-web.pass ]] || /usr/local/bin/ha-kiosk-web --set-password
 
 systemctl daemon-reload
-systemctl enable --now ha-kiosk.service ha-kiosk-web.service
+systemctl enable --now ha-kiosk.service ha-kiosk-web.service ha-kiosk-gesture.service
 echo "Kiosk started. Web settings: http://$(hostname -I | cut -d' ' -f1):8099  (password above; change it: ha-kiosk-web --set-password)"
 echo "Logs: journalctl -u ha-kiosk -f   Xorg log: /var/log/Xorg.0.log"

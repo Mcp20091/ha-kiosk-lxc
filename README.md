@@ -46,6 +46,13 @@ end of setup; set a new one with `ha-kiosk-web --set-password [password]` inside
 
 It's plain HTTP with a password, meant for your home network only: don't forward port 8099 to the internet.
 
+**On the kiosk itself:** hold three fingers on the touchscreen for about a second and the same page
+opens on the kiosk screen, with no password (only the kiosk can reach it that way). It works even
+when the dashboard is black or still waiting for Home Assistant. **Back to dashboard** closes it, and
+so do Reload and Restart; it also closes after 3 minutes untouched. The service is
+`ha-kiosk-gesture` (`journalctl -u ha-kiosk-gesture`). A hold rather than a tap, so the fingers
+don't tap what's under them; a card under a finger may still open its more-info box.
+
 ## Rotation
 
 `auto` reads the screen's accelerometer straight from the kernel (`/sys/bus/iio`), applies the
