@@ -136,14 +136,14 @@ yes_no "Apply this plan?" || { echo "Nothing changed."; exit 0; }
 pveam list local | grep -q "$TEMPLATE" || pveam download local "$TEMPLATE"
 "${CREATE[@]}"
 printf '%s\n' "$LXC_LINES" >> "/etc/pve/lxc/$CTID.conf"
-pct start "$CTID"
+pct start "$CTID" </dev/null
 echo "Waiting for container network..."
-for i in {1..30}; do pct exec "$CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 2; done
-pct push "$CTID" "$HERE/ha-kiosk.conf" /etc/ha-kiosk.conf
-pct push "$CTID" "$HERE/container-setup.sh" /root/container-setup.sh --perms 755
-pct exec "$CTID" -- mkdir -p /root/ha-kiosk-files
-for f in "$HERE"/files/*; do pct push "$CTID" "$f" "/root/ha-kiosk-files/$(basename "$f")"; done
-pct exec "$CTID" -- /root/container-setup.sh "$(printf '%s' "$touch" | grep -c . || true)"
+for i in {1..30}; do pct exec "$CTID" -- getent hosts deb.debian.org </dev/null >/dev/null 2>&1 && break; sleep 2; done
+pct push "$CTID" "$HERE/ha-kiosk.conf" /etc/ha-kiosk.conf </dev/null
+pct push "$CTID" "$HERE/container-setup.sh" /root/container-setup.sh --perms 755 </dev/null
+pct exec "$CTID" -- mkdir -p /root/ha-kiosk-files </dev/null
+for f in "$HERE"/files/*; do pct push "$CTID" "$f" "/root/ha-kiosk-files/$(basename "$f")" </dev/null; done
+pct exec "$CTID" -- /root/container-setup.sh "$(printf '%s' "$touch" | grep -c . || true)" </dev/null
 
 LID=/etc/systemd/logind.conf.d/ha-kiosk-lid.conf
 cat <<LIDPLAN
@@ -164,7 +164,7 @@ cat <<DONE
 
 Done. Reboot the host to confirm the kiosk comes up on its own.
 
-Web settings page: http://$(pct exec "$CTID" -- hostname -I | cut -d' ' -f1):8099  (from any device on your network)
+Web settings page: http://$(pct exec "$CTID" -- hostname -I </dev/null | cut -d' ' -f1):8099  (from any device on your network)
 Managing the kiosk: Proxmox web UI > $CTID > Console$([[ ${#CMODE[@]} -eq 0 ]] && echo " (login: set a password with 'pct exec $CTID -- passwd', or use 'pct enter $CTID' from the host Shell)")
   ha-kiosk-rotate status | left | right | normal | inverted | lock | unlock
   nano /etc/ha-kiosk.conf          then: systemctl restart ha-kiosk
