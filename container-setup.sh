@@ -80,7 +80,7 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
-[[ -e /etc/ha-kiosk-web.pass ]] || ha-kiosk-web --set-password
+[[ -e /etc/ha-kiosk-web.pass ]] || /usr/local/bin/ha-kiosk-web --set-password
 
 systemctl daemon-reload
 systemctl enable --now ha-kiosk.service ha-kiosk-web.service
