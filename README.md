@@ -38,6 +38,8 @@ To change settings later: edit `/etc/ha-kiosk.conf` inside the container, then `
 Open `http://<kiosk IP>:8099` from any phone or PC on your network. The password is printed at the
 end of setup; set a new one with `ha-kiosk-web --set-password [password]` inside the container.
 
+- A picture of the kiosk screen: tap it to tap the kiosk, and type into the kiosk from your phone
+  (handy for the first Home Assistant login)
 - Screen on/off (touching the screen also wakes it) and brightness, where the panel has a backlight
 - Reload the page, restart the kiosk
 - Local and remote address, dashboard path, zoom and rotation. Saving restarts the kiosk when needed.
