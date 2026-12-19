@@ -58,23 +58,35 @@ output(){
   grep -m1 -E '^(eDP|LVDS|DSI)' <<<"$connected" || head -1 <<<"$connected"
 }
 
+# Bind touchscreens and pens to the output so they follow the rotation. Matched by device node,
+# not name: a pen appears as several X devices, and its tool devices only once the pen is first used.
+map_inputs(){
+  local out=$1 id node
+  for id in $(xinput list --id-only 2>/dev/null); do
+    node=$(xinput list-props "$id" 2>/dev/null | sed -n 's/.*Device Node ([0-9]*):[[:space:]]*"\(.*\)"/\1/p')
+    [[ -n $node ]] || continue
+    udevadm info -q property -n "$node" 2>/dev/null | grep -qxE 'ID_INPUT_(TOUCHSCREEN|TABLET)=1' || continue
+    xinput map-to-output "$id" "$out"
+  done
+}
+
 apply(){
-  local out ev
+  local out
   out=$(output); [[ -n $out ]] || return 1
   xrandr --output "$out" --rotate "$1" || return 1
-  # Re-bind touchscreens so touch follows the rotation.
-  for ev in /dev/input/event*; do
-    udevadm info -q property -n "$ev" 2>/dev/null | grep -qx 'ID_INPUT_TOUCHSCREEN=1' || continue
-    xinput map-to-output "pointer:$(cat "/sys/class/input/${ev##*/}/device/name")" "$out"
-  done
+  map_inputs "$out"
   echo "$1" > "$CURRENT_FILE"
 }
 
 watch(){
-  local accel current="" want last="" m
+  local accel current="" want last="" m ids seen=""
   accel=$(find_accel)
   echo "ha-kiosk-rotate: accelerometer ${accel:-not found}"
   while :; do
+    # New input devices (pen first used, touchscreen re-plugged): bind them too.
+    ids=$(xinput list --id-only 2>/dev/null | tr '\n' ' ')
+    [[ -n $current && $ids != "$seen" ]] && map_inputs "$(output)"
+    seen=$ids
     m=$(mode)
     if [[ $m == auto ]]; then
       want=""

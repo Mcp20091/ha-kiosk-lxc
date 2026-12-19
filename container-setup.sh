@@ -67,4 +67,4 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now ha-kiosk.service
-echo "Kiosk started. Logs: journalctl -u ha-kiosk -f   Xorg log: ~kiosk/.local/share/xorg/Xorg.0.log"
+echo "Kiosk started. Logs: journalctl -u ha-kiosk -f   Xorg log: /var/log/Xorg.0.log"

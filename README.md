@@ -75,6 +75,9 @@ host's `/run/udev` bind mount; without udev data, libinput can't recognise the t
 - First start: log in to Home Assistant on the kiosk with a keyboard and tick "Keep me logged in".
   Local and remote URLs are separate logins.
 - Proprietary NVIDIA drivers are not supported (needs a kernel modesetting driver: i915, xe, amdgpu, nouveau).
+- Surface Pro 3: touch and pen work with the stock Proxmox kernel (i915, NTRG touch + stylus, accel_3d).
+  The 2160×1440 panel wants `KIOSK_SCALE="2"` (or `1.5`). In the Surface dock it's always landscape: use
+  `KIOSK_ROTATION="normal"`. The Type Cover reports a lid switch, so say yes to the lid change.
 - Microsoft Surface Pro 4+ / Laptop touchscreens need linux-surface drivers that the Proxmox kernel
   doesn't include; those devices run display-only.
 - Optional host change offered at the end: ignore lid close so the host never suspends.
@@ -114,6 +117,6 @@ steps and troubleshooting: [docs/wifi.md](docs/wifi.md).
 
 ```bash
 journalctl -u ha-kiosk -f
-cat ~kiosk/.local/share/xorg/Xorg.0.log
+cat /var/log/Xorg.0.log          # Xorg runs as root through Xwrapper, so its log is here
 udevadm info -q property -n /dev/input/eventN | grep ID_INPUT
 ```

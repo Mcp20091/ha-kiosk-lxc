@@ -92,6 +92,8 @@ STORAGE=$(ask "Root disk storage" "local-lvm")
 BRIDGE=$(ask "Network bridge" "$DEF_BRIDGE")
 IPCFG=$(ask "IP (dhcp or CIDR like 192.168.1.50/24)" "$DEF_IP")
 GW=""; [[ $IPCFG != dhcp ]] && GW=",gw=$(ask "Gateway" "$DEF_GW")"
+echo "Host memory available now: $(free -m | awk '/^Mem:/{print $7}') MiB (Chromium + Xorg usually use well under 1 GiB)."
+MEM=$(ask "Container memory limit in MiB" "2048")
 echo "Proxmox web UI > container > Console normally shows a login prompt, and this container has no root password."
 CMODE=(); yes_default "Make Console open straight to a root shell? (only Proxmox admins can open it)" && CMODE=(--cmode shell)
 
@@ -111,7 +113,7 @@ lxc.mount.entry: tmpfs run tmpfs rw,nosuid,nodev,mode=755,create=dir 0 0
 lxc.mount.entry: /run/udev run/udev none bind,ro,optional,create=dir"
 
 CREATE=(pct create "$CTID" "local:vztmpl/$TEMPLATE" --hostname "${KIOSK_HOSTNAME:-ha-kiosk}" --unprivileged 0 --features nesting=1
-  --cores 2 --memory 2048 --swap 512 --rootfs "$STORAGE:8"
+  --cores 2 --memory "$MEM" --swap 512 --rootfs "$STORAGE:8"
   --net0 "name=eth0,bridge=$BRIDGE,ip=$IPCFG$GW" --onboot 1 --ostype debian "${CMODE[@]}")
 
 cat <<PLAN
