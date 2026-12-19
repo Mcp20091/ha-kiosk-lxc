@@ -33,6 +33,17 @@ until you answer `y`. It then creates the container and runs `container-setup.sh
 
 To change settings later: edit `/etc/ha-kiosk.conf` inside the container, then `systemctl restart ha-kiosk`.
 
+## Web settings page
+
+Open `http://<kiosk IP>:8099` from any phone or PC on your network. The password is printed at the
+end of setup; set a new one with `ha-kiosk-web --set-password [password]` inside the container.
+
+- Screen on/off (touching the screen also wakes it) and brightness, where the panel has a backlight
+- Reload the page, restart the kiosk
+- Local and remote address, dashboard path, zoom and rotation. Saving restarts the kiosk when needed.
+
+It's plain HTTP with a password, meant for your home network only: don't forward port 8099 to the internet.
+
 ## Rotation
 
 `auto` reads the screen's accelerometer straight from the kernel (`/sys/bus/iio`), applies the

@@ -15,7 +15,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
   xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-libinput xinit \
-  libgl1-mesa-dri libegl1 chromium fonts-dejavu-core curl udev x11-xserver-utils xinput matchbox-window-manager
+  libgl1-mesa-dri libegl1 chromium fonts-dejavu-core curl udev x11-xserver-utils xinput matchbox-window-manager \
+  python3 xdotool
 
 # Host passes how many touchscreens it saw; fewer here means host udev data isn't reaching us.
 expected=${1:-0}; found=0
@@ -46,7 +47,7 @@ Section "ServerFlags"
 EndSection
 XORG
 
-install -m 755 /root/ha-kiosk-files/ha-kiosk /root/ha-kiosk-files/ha-kiosk-rotate /usr/local/bin/
+install -m 755 /root/ha-kiosk-files/ha-kiosk /root/ha-kiosk-files/ha-kiosk-rotate /root/ha-kiosk-files/ha-kiosk-web /usr/local/bin/
 # Rotation state: kiosk user records what's on screen; root sets the mode via ha-kiosk-rotate.
 install -d -o kiosk -g kiosk /var/lib/ha-kiosk
 
@@ -65,6 +66,23 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+# Web settings page (port 8099) for managing the kiosk from a phone or PC.
+cat > /etc/systemd/system/ha-kiosk-web.service <<'UNIT'
+[Unit]
+Description=Home Assistant kiosk web settings (port 8099)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ha-kiosk-web
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+[[ -e /etc/ha-kiosk-web.pass ]] || ha-kiosk-web --set-password
+
 systemctl daemon-reload
-systemctl enable --now ha-kiosk.service
-echo "Kiosk started. Logs: journalctl -u ha-kiosk -f   Xorg log: /var/log/Xorg.0.log"
+systemctl enable --now ha-kiosk.service ha-kiosk-web.service
+echo "Kiosk started. Web settings: http://$(hostname -I | cut -d' ' -f1):8099  (password above; change it: ha-kiosk-web --set-password)"
+echo "Logs: journalctl -u ha-kiosk -f   Xorg log: /var/log/Xorg.0.log"

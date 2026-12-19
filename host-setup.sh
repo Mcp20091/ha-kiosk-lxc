@@ -111,6 +111,10 @@ lxc.mount.entry: /dev/input dev/input none bind,optional,create=dir
 lxc.mount.entry: /dev/tty$VT dev/tty$VT none bind,optional,create=file
 lxc.mount.entry: tmpfs run tmpfs rw,nosuid,nodev,mode=755,create=dir 0 0
 lxc.mount.entry: /run/udev run/udev none bind,ro,optional,create=dir"
+# Screen brightness for the web settings page: the panel's backlight, writable in the container.
+for b in /sys/class/backlight/*; do
+  BL=$(readlink -f "$b"); LXC_LINES+=$'\n'"lxc.mount.entry: $BL ${BL#/} none bind,rw,optional 0 0"; break
+done
 
 CREATE=(pct create "$CTID" "local:vztmpl/$TEMPLATE" --hostname "${KIOSK_HOSTNAME:-ha-kiosk}" --unprivileged 0 --features nesting=1
   --cores 2 --memory "$MEM" --swap 512 --rootfs "$STORAGE:8"
@@ -151,14 +155,16 @@ $LID
   HandleLidSwitchExternalPower=ignore
   HandleLidSwitchDocked=ignore
 LIDPLAN
-if yes_no "Write it? (takes effect after reboot)"; then
+if yes_no "Write it?"; then
   mkdir -p "$(dirname "$LID")"
   printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' > "$LID"
+  systemctl reload systemd-logind 2>/dev/null || echo "Takes effect after a reboot."
 fi
 cat <<DONE
 
 Done. Reboot the host to confirm the kiosk comes up on its own.
 
+Web settings page: http://$(pct exec "$CTID" -- hostname -I | cut -d' ' -f1):8099  (from any device on your network)
 Managing the kiosk: Proxmox web UI > $CTID > Console$([[ ${#CMODE[@]} -eq 0 ]] && echo " (login: set a password with 'pct exec $CTID -- passwd', or use 'pct enter $CTID' from the host Shell)")
   ha-kiosk-rotate status | left | right | normal | inverted | lock | unlock
   nano /etc/ha-kiosk.conf          then: systemctl restart ha-kiosk

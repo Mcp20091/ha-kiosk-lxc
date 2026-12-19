@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Web settings page for the Home Assistant kiosk, so it can be managed from a phone or PC.
+
+Runs as root inside the kiosk container (ha-kiosk-web.service), port 8099, password protected.
+  ha-kiosk-web                   run the server
+  ha-kiosk-web --set-password    set a new password (random one if none given), prints it
+"""
+import base64, glob, hashlib, hmac, json, os, re, secrets, socket, subprocess, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONF = "/etc/ha-kiosk.conf"
+PASS = "/etc/ha-kiosk-web.pass"
+STATE = "/var/lib/ha-kiosk"
+PORT = 8099
+KEYS = ["HA_LOCAL_URL", "HA_REMOTE_URL", "HA_DASHBOARD_PATH", "KIOSK_SCALE", "KIOSK_ROTATION"]
+NEEDS_RESTART = {"HA_LOCAL_URL", "HA_REMOTE_URL", "HA_DASHBOARD_PATH", "KIOSK_SCALE"}
+# Values end up in a shell-sourced file, so only plain characters are allowed.
+VALID = {
+    "HA_LOCAL_URL": (r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?", "Enter an address like http://192.168.1.50:8123"),
+    "HA_REMOTE_URL": (r"(https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?)?", "Enter an address like https://example.ui.nabu.casa, or leave it empty"),
+    "HA_DASHBOARD_PATH": (r"[A-Za-z0-9_\-/]*", "Use letters, numbers, - _ and / only"),
+    "KIOSK_SCALE": (r"([0-9](\.[0-9]{1,2})?)?", "Enter a zoom like 1.5"),
+    "KIOSK_ROTATION": (r"auto|normal|left|right|inverted", "Pick a rotation"),
+}
+AS_KIOSK = ["runuser", "-u", "kiosk", "--", "env", "DISPLAY=:0", "XAUTHORITY=/home/kiosk/.Xauthority"]
+
+
+def run(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def read_conf():
+    script = 'source "$1"; shift; for k in "$@"; do printf "%s\\0" "${!k}"; done'
+    _, out = run(["bash", "-c", script, "_", CONF, *KEYS])
+    return dict(zip(KEYS, out.split("\0")))
+
+
+def write_conf(new):
+    with open(CONF) as f:
+        text = f.read()
+    for key, value in new.items():
+        line = f'{key}="{value}"'
+        text, n = re.subn(rf'^{key}=("[^"]*"|\S*)', lambda _m: line, text, flags=re.M)
+        if not n:
+            text += line + "\n"
+    with open(CONF + ".new", "w") as f:
+        f.write(text)
+    os.replace(CONF + ".new", CONF)
+
+
+def backlight():
+    for d in sorted(glob.glob("/sys/class/backlight/*")):
+        if os.access(d + "/brightness", os.W_OK):
+            return d
+    return None
+
+
+def read_int(path):
+    with open(path) as f:
+        return int(f.read().strip())
+
+
+def read_text(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def state():
+    conf = read_conf()
+    running = run(["systemctl", "is-active", "--quiet", "ha-kiosk"])[0] == 0
+    _, q = run(AS_KIOSK + ["xset", "q"])
+    screen = ("Monitor is On" in q) if "Monitor is" in q else None
+    bl, level = backlight(), None
+    if bl:
+        level = round(100 * read_int(bl + "/brightness") / read_int(bl + "/max_brightness"))
+    return {
+        "host": socket.gethostname(),
+        "running": running,
+        "screen": screen,
+        "brightness": level,
+        "rotation_now": read_text(STATE + "/current", "unknown"),
+        "rotation_mode": read_text(STATE + "/rotation", conf.get("KIOSK_ROTATION") or "auto"),
+        "config": conf,
+    }
+
+
+def save(body):
+    new = {}
+    for key in KEYS:
+        value = str(body.get(key, "")).strip().rstrip("/") if key.endswith("URL") else str(body.get(key, "")).strip()
+        if key == "HA_DASHBOARD_PATH":
+            value = value.strip("/")
+        pattern, message = VALID[key]
+        if not re.fullmatch(pattern, value):
+            return 400, {"error": message, "field": key}
+        new[key] = value
+    old = read_conf()
+    write_conf(new)
+    if new["KIOSK_ROTATION"] != state()["rotation_mode"]:
+        run(["/usr/local/bin/ha-kiosk-rotate", new["KIOSK_ROTATION"]])
+    if any(new[k] != old.get(k, "") for k in NEEDS_RESTART):
+        run(["systemctl", "restart", "--no-block", "ha-kiosk"])
+        return 200, {"message": "Saved. The kiosk is restarting."}
+    return 200, {"message": "Saved"}
+
+
+def action(body):
+    name = body.get("action")
+    if name == "reload":
+        ok = run(AS_KIOSK + ["xdotool", "key", "--clearmodifiers", "F5"])[0] == 0
+        return (200, {"message": "Page reloaded"}) if ok else (409, {"error": "The kiosk screen isn't running."})
+    if name == "restart":
+        run(["systemctl", "restart", "--no-block", "ha-kiosk"])
+        return 200, {"message": "Kiosk restarting"}
+    if name in ("screen_on", "screen_off"):
+        ok = run(AS_KIOSK + ["xset", "dpms", "force", "on" if name == "screen_on" else "off"])[0] == 0
+        return (200, {"message": "Screen on" if name == "screen_on" else "Screen off"}) if ok else (409, {"error": "The kiosk screen isn't running."})
+    if name == "brightness":
+        bl = backlight()
+        if not bl:
+            return 409, {"error": "Brightness can't be changed on this device."}
+        pct = max(5, min(100, int(body.get("value", 100))))
+        with open(bl + "/brightness", "w") as f:
+            f.write(str(max(1, round(read_int(bl + "/max_brightness") * pct / 100))))
+        return 200, {"message": f"Brightness {pct}%"}
+    return 400, {"error": "Unknown action"}
+
+
+def hash_password(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
+
+
+def check_password(header):
+    try:
+        salt, digest = read_text(PASS).split("$", 1)
+        user_pass = base64.b64decode(header.split(" ", 1)[1]).decode()
+        password = user_pass.split(":", 1)[1]
+    except (ValueError, IndexError, UnicodeDecodeError):
+        return False
+    return hmac.compare_digest(hash_password(password, salt), digest)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body, kind="application/json"):
+        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        if check_password(self.headers.get("Authorization", "")):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Kiosk", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        if self.path == "/":
+            self.send(200, PAGE, "text/html")
+        elif self.path == "/api/state":
+            self.send(200, state())
+        else:
+            self.send(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        # Cross-site forms can't set this header, so other web pages can't post here.
+        if self.headers.get("X-Kiosk") != "1":
+            return self.send(403, {"error": "Forbidden"})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        except ValueError:
+            return self.send(400, {"error": "Bad request"})
+        if self.path == "/api/config":
+            self.send(*save(body))
+        elif self.path == "/api/action":
+            self.send(*action(body))
+        else:
+            self.send(404, {"error": "Not found"})
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+
+PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiosk</title>
+<style>
+:root{--bg:#f4f4f2;--card:#fff;--text:#1a1a1a;--muted:#6b6b6b;--line:#e2e2e0;--accent:#2f6fde;--ok:#2e7d32;--okbg:#e5f2e6;--bad:#c62828;--badbg:#fbe9e9}
+@media (prefers-color-scheme:dark){:root{--bg:#141414;--card:#1f1f1f;--text:#ececec;--muted:#9a9a9a;--line:#333;--accent:#6c9cf0;--ok:#81c784;--okbg:#1e3320;--bad:#ef9a9a;--badbg:#3a1f1f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{max-width:480px;margin:0 auto;padding:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+h1{font-size:18px;font-weight:500;margin:0}h2{font-size:13px;font-weight:500;color:var(--muted);margin:0 0 10px}
+.row{display:flex;align-items:center;gap:10px}.sp{justify-content:space-between}.grow{flex:1}
+.sub{font-size:13px;color:var(--muted)}
+.pill{font-size:12px;padding:2px 10px;border-radius:8px;background:var(--okbg);color:var(--ok)}.pill.off{background:var(--badbg);color:var(--bad)}
+label{display:block;font-size:13px;margin:10px 0 4px}
+input[type=text],select{width:100%;height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit}
+input[type=range]{width:100%}
+button{height:38px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit;cursor:pointer}
+button.primary{background:var(--text);color:var(--card);border-color:transparent}
+.btns{display:flex;gap:8px;margin-top:12px}.btns button{flex:1}
+.err{color:var(--bad);font-size:13px;min-height:0}
+#toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--text);color:var(--card);padding:8px 14px;border-radius:8px;font-size:14px;opacity:0;transition:opacity .2s}
+#toast.show{opacity:1}
+.switch{width:44px;height:26px;border-radius:13px;background:var(--line);position:relative;border:0;padding:0}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .15s}
+.switch.on{background:var(--accent)}.switch.on::after{left:21px}
+</style></head><body><main>
+<section class="row sp"><div><h1>Kiosk</h1><div class="sub" id="host"></div></div><span class="pill" id="status">…</span></section>
+<section>
+  <h2>Screen</h2>
+  <div class="row sp"><span>Screen on</span><button class="switch" id="screen" aria-label="Screen on"></button></div>
+  <div id="blrow" style="margin-top:12px"><div class="row sp"><span>Brightness</span><span id="blval"></span></div><input type="range" id="bl" min="5" max="100" step="1"></div>
+  <div class="btns"><button id="reload">Reload page</button><button id="restart">Restart kiosk</button></div>
+</section>
+<section>
+  <h2>Dashboard</h2>
+  <form id="form" novalidate>
+    <label for="HA_LOCAL_URL">Local address</label><input type="text" id="HA_LOCAL_URL" placeholder="http://192.168.1.50:8123" autocapitalize="off" spellcheck="false">
+    <label for="HA_REMOTE_URL">Remote address (used when the local one doesn't answer)</label><input type="text" id="HA_REMOTE_URL" placeholder="https://example.ui.nabu.casa" autocapitalize="off" spellcheck="false">
+    <label for="HA_DASHBOARD_PATH">Dashboard path</label><input type="text" id="HA_DASHBOARD_PATH" placeholder="dashboard-wall/0" autocapitalize="off" spellcheck="false">
+    <div class="row">
+      <div class="grow"><label for="KIOSK_SCALE">Zoom</label><select id="KIOSK_SCALE"><option value="">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="1.75">175%</option><option value="2">200%</option><option value="2.5">250%</option></select></div>
+      <div class="grow"><label for="KIOSK_ROTATION">Rotation</label><select id="KIOSK_ROTATION"><option value="auto">Auto</option><option value="normal">Landscape</option><option value="left">Portrait left</option><option value="right">Portrait right</option><option value="inverted">Upside down</option></select></div>
+    </div>
+    <div class="err" id="err"></div>
+    <div class="btns"><button type="button" id="undo">Undo changes</button><button type="submit" class="primary">Save</button></div>
+  </form>
+</section>
+</main><div id="toast" role="status"></div>
+<script>
+const $ = id => document.getElementById(id);
+const FIELDS = ["HA_LOCAL_URL","HA_REMOTE_URL","HA_DASHBOARD_PATH","KIOSK_SCALE","KIOSK_ROTATION"];
+let saved = {};
+function toast(t){const e=$("toast");e.textContent=t;e.classList.add("show");clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove("show"),2500);}
+async function api(path, body){
+  const r = await fetch(path, body ? {method:"POST",headers:{"Content-Type":"application/json","X-Kiosk":"1"},body:JSON.stringify(body)} : {});
+  const j = await r.json().catch(()=>({error:"No answer from the kiosk"}));
+  if (!r.ok) throw j; return j;
+}
+function fill(c){
+  for (const k of FIELDS){
+    const el=$(k), v=c[k]||"";
+    if (el.tagName==="SELECT" && ![...el.options].some(o=>o.value===v)) el.add(new Option(Math.round(parseFloat(v)*100)+"%", v));
+    el.value = k==="KIOSK_ROTATION" ? (v||"auto") : v;
+  }
+}
+async function refresh(first){
+  try{
+    const s = await api("/api/state");
+    $("host").textContent = s.host + " · " + location.host;
+    $("status").textContent = s.running ? "Running" : "Stopped"; $("status").classList.toggle("off", !s.running);
+    $("screen").classList.toggle("on", s.screen !== false); $("screen").setAttribute("aria-pressed", s.screen !== false);
+    $("blrow").style.display = s.brightness == null ? "none" : "";
+    if (s.brightness != null && document.activeElement !== $("bl")){ $("bl").value = s.brightness; $("blval").textContent = s.brightness + "%"; }
+    if (first){ saved = {...s.config, KIOSK_ROTATION: s.rotation_mode}; fill(saved); }
+  }catch(e){ $("status").textContent = "No answer"; $("status").classList.add("off"); }
+}
+async function act(body){ try{ toast((await api("/api/action", body)).message); }catch(e){ toast(e.error); } setTimeout(refresh, 800); }
+$("screen").onclick = () => act({action: $("screen").classList.contains("on") ? "screen_off" : "screen_on"});
+$("bl").oninput = () => $("blval").textContent = $("bl").value + "%";
+$("bl").onchange = () => act({action:"brightness", value: +$("bl").value});
+$("reload").onclick = () => act({action:"reload"});
+$("restart").onclick = () => act({action:"restart"});
+$("undo").onclick = () => { fill(saved); $("err").textContent = ""; };
+FIELDS.forEach(k => $(k).addEventListener("input", () => $("err").textContent = ""));
+$("form").onsubmit = async ev => {
+  ev.preventDefault();
+  const body = {}; FIELDS.forEach(k => body[k] = $(k).value.trim());
+  if (!body.HA_LOCAL_URL){ $("err").textContent = "Enter the local address"; $("HA_LOCAL_URL").focus(); return; }
+  try{ toast((await api("/api/config", body)).message); saved = body; }
+  catch(e){ $("err").textContent = e.error || "Couldn't save"; if (e.field) $(e.field).focus(); }
+  setTimeout(refresh, 1000);
+};
+refresh(true); setInterval(refresh, 5000);
+</script></body></html>"""
+
+
+def set_password(password=None):
+    password = password or "-".join(secrets.token_hex(2) for _ in range(3))
+    salt = secrets.token_hex(8)
+    fd = os.open(PASS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{salt}${hash_password(password, salt)}\n")
+    print(f"Kiosk web page password: {password}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--set-password"]:
+        set_password(sys.argv[2] if len(sys.argv) > 2 else None)
+        sys.exit(0)
+    if not os.path.exists(PASS):
+        sys.exit("No password set. Run: ha-kiosk-web --set-password")
+    ThreadingHTTPServer(("", PORT), Handler).serve_forever()
