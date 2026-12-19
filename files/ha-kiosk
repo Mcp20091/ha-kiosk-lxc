@@ -12,6 +12,12 @@ for i in {1..200}; do
 done
 base=${base:-${HA_LOCAL_URL:-$HA_REMOTE_URL}}
 
+# Own profile: Chromium ignores the debugging port on its default one. The port (127.0.0.1 only) lets
+# ha-kiosk-web open the dashboard fresh for the automatic refresh. The first run copies the old
+# profile across, which keeps the Home Assistant login.
+profile=$HOME/.config/ha-kiosk-browser
+[[ -d $profile || ! -d $HOME/.config/chromium ]] || cp -a "$HOME/.config/chromium" "$profile"
+
 # OverlayScrollbar: thin scrollbars that show while scrolling and fade out.
 # Window manager keeps Chromium full-screen when the screen size changes (rotation, new display).
 # Without one, Chromium keeps its original size after a rotation.
@@ -20,6 +26,7 @@ matchbox-window-manager -use_titlebar no -use_cursor no &
 ha-kiosk-rotate watch &
 
 exec chromium --kiosk "$base/$HA_DASHBOARD_PATH" \
+  --user-data-dir="$profile" --remote-debugging-port=9222 \
   ${KIOSK_SCALE:+--force-device-scale-factor=$KIOSK_SCALE} \
   --touch-events=enabled --noerrdialogs --disable-infobars --no-first-run \
   --hide-crash-restore-bubble --password-store=basic \

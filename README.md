@@ -29,6 +29,7 @@ until you answer `y`. It then creates the container and runs `container-setup.sh
 | `KIOSK_HOSTNAME` | Container hostname |
 | `KIOSK_ROTATION` | `auto` (accelerometer, default), `normal`, `left`, `right`, `inverted`; touch follows |
 | `KIOSK_SCALE` | UI zoom for high-DPI panels, e.g. `1.5` |
+| `KIOSK_REFRESH` | Minutes between automatic refreshes back to the top of the dashboard; `0` or empty = off. Waits until the screen is untouched for a minute and Home Assistant answers |
 | `KIOSK_OUTPUT` | Display output; empty = built-in panel |
 
 To change settings later: edit `/etc/ha-kiosk.conf` inside the container, then `systemctl restart ha-kiosk`.
@@ -41,7 +42,7 @@ end of setup; set a new one with `ha-kiosk-web --set-password [password]` inside
 - A picture of the kiosk screen: tap it to tap the kiosk, and type into the kiosk from your phone
   (handy for the first Home Assistant login)
 - Screen on/off (touching the screen also wakes it) and brightness, where the panel has a backlight
-- Reload the page, restart the kiosk
+- Reload the page, restart the kiosk, and how often it refreshes back to the dashboard on its own
 - Local and remote address, dashboard path, zoom and rotation. Saving restarts the kiosk when needed.
 
 It's plain HTTP with a password, meant for your home network only: don't forward port 8099 to the internet.

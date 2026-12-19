@@ -6,14 +6,15 @@ On the kiosk itself (three-finger hold, ha-kiosk-gesture) it opens without a pas
   ha-kiosk-web                   run the server
   ha-kiosk-web --set-password    set a new password (random one if none given), prints it
 """
-import base64, glob, hashlib, hmac, json, os, re, secrets, socket, subprocess, sys, time
+import base64, glob, hashlib, hmac, json, os, re, secrets, socket, subprocess, sys, threading, time
+import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = "/etc/ha-kiosk.conf"
 PASS = "/etc/ha-kiosk-web.pass"
 STATE = "/var/lib/ha-kiosk"
 PORT = 8099
-KEYS = ["HA_LOCAL_URL", "HA_REMOTE_URL", "HA_DASHBOARD_PATH", "KIOSK_SCALE", "KIOSK_ROTATION"]
+KEYS = ["HA_LOCAL_URL", "HA_REMOTE_URL", "HA_DASHBOARD_PATH", "KIOSK_SCALE", "KIOSK_ROTATION", "KIOSK_REFRESH"]
 NEEDS_RESTART = {"HA_LOCAL_URL", "HA_REMOTE_URL", "HA_DASHBOARD_PATH", "KIOSK_SCALE"}
 # Values end up in a shell-sourced file, so only plain characters are allowed.
 VALID = {
@@ -22,6 +23,7 @@ VALID = {
     "HA_DASHBOARD_PATH": (r"[A-Za-z0-9_\-/]*", "Use letters, numbers, - _ and / only"),
     "KIOSK_SCALE": (r"([0-9](\.[0-9]{1,2})?)?", "Enter a zoom like 1.5"),
     "KIOSK_ROTATION": (r"auto|normal|left|right|inverted", "Pick a rotation"),
+    "KIOSK_REFRESH": (r"[0-9]{0,4}", "Pick how often to refresh"),
 }
 PANEL_DIR = "/home/kiosk/.config/ha-kiosk-panel"  # profile of the on-screen settings page
 AS_KIOSK = ["runuser", "-u", "kiosk", "--", "env", "DISPLAY=:0", "XAUTHORITY=/home/kiosk/.Xauthority"]
@@ -170,6 +172,61 @@ def action(body):
     return 400, {"error": "Unknown action"}
 
 
+CDP = "http://127.0.0.1:9222"  # kiosk Chromium's debugging port (see ha-kiosk)
+TOUCHED = "/run/ha-kiosk-touched"  # touched by ha-kiosk-gesture on every touch
+IDLE = 60  # seconds untouched before an automatic refresh
+
+
+def cdp(path, method="GET"):
+    """Call Chromium's debugging port. Returns the reply text (JSON for /json/list)."""
+    with urllib.request.urlopen(urllib.request.Request(CDP + path, method=method), timeout=5) as r:
+        return r.read().decode()
+
+
+def refresh_dashboard():
+    """Open the dashboard fresh (top of its first view) and close the old tab. False if it can't now."""
+    conf = read_conf()
+    for base in (conf.get("HA_LOCAL_URL"), conf.get("HA_REMOTE_URL")):
+        try:  # Don't swap a working page for an error page while Home Assistant is down.
+            if base:
+                urllib.request.urlopen(base + "/manifest.json", timeout=5).close()
+                break
+        except OSError:
+            pass
+    else:
+        return False
+    # Tabs showing a web page or Chromium's error page; not its own internal pages.
+    old = [t for t in json.loads(cdp("/json/list")) if t.get("type") == "page" and t["url"].startswith(("http", "chrome-error:"))]
+    cdp("/json/new?" + urllib.parse.quote(base + "/" + conf.get("HA_DASHBOARD_PATH", ""), safe=":/?=&"), "PUT")
+    for t in old:
+        cdp("/json/close/" + t["id"])
+    return True
+
+
+def auto_refresh():
+    """Every KIOSK_REFRESH minutes, once the screen has been untouched for a minute."""
+    last = time.monotonic()
+    while True:
+        time.sleep(30)
+        try:
+            minutes = int(read_conf().get("KIOSK_REFRESH") or 0)
+        except ValueError:
+            minutes = 0
+        try:
+            touched = time.time() - os.path.getmtime(TOUCHED)
+        except OSError:
+            touched = IDLE
+        if (minutes <= 0 or time.monotonic() - last < minutes * 60 or touched < IDLE
+                or run(["pgrep", "-f", PANEL_DIR])[0] == 0):
+            continue
+        try:
+            if refresh_dashboard():
+                last = time.monotonic()
+                print("Automatic refresh", flush=True)
+        except (OSError, ValueError) as e:
+            print("Automatic refresh failed:", e, flush=True)
+
+
 def screenshot():
     """Half-size PNG of the kiosk screen, or None."""
     shot = "/tmp/ha-kiosk-screen.png"
@@ -313,6 +370,7 @@ button.primary{background:var(--text);color:var(--card);border-color:transparent
     <label for="HA_DASHBOARD_PATH">Dashboard path</label><input type="text" id="HA_DASHBOARD_PATH" placeholder="dashboard-wall/0" autocapitalize="off" spellcheck="false">
     <div class="row">
       <div class="grow"><label for="KIOSK_SCALE">Zoom</label><select id="KIOSK_SCALE"><option value="">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="1.75">175%</option><option value="2">200%</option><option value="2.5">250%</option></select></div>
+      <div class="grow"><label for="KIOSK_REFRESH">Refresh every</label><select id="KIOSK_REFRESH"><option value="0">Off</option><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></div>
       <div class="grow"><label for="KIOSK_ROTATION">Rotation</label><select id="KIOSK_ROTATION"><option value="auto">Auto</option><option value="normal">Landscape</option><option value="left">Portrait left</option><option value="right">Portrait right</option><option value="inverted">Upside down</option></select></div>
     </div>
     <div class="err" id="err"></div>
@@ -322,7 +380,7 @@ button.primary{background:var(--text);color:var(--card);border-color:transparent
 </main><div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id);
-const FIELDS = ["HA_LOCAL_URL","HA_REMOTE_URL","HA_DASHBOARD_PATH","KIOSK_SCALE","KIOSK_ROTATION"];
+const FIELDS = ["HA_LOCAL_URL","HA_REMOTE_URL","HA_DASHBOARD_PATH","KIOSK_SCALE","KIOSK_REFRESH","KIOSK_ROTATION"];
 let saved = {};
 function toast(t){const e=$("toast");e.textContent=t;e.classList.add("show");clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove("show"),2500);}
 async function api(path, body){
@@ -401,4 +459,5 @@ if __name__ == "__main__":
         sys.exit(0)
     if not os.path.exists(PASS):
         sys.exit("No password set. Run: ha-kiosk-web --set-password")
+    threading.Thread(target=auto_refresh, daemon=True).start()
     ThreadingHTTPServer(("", PORT), Handler).serve_forever()

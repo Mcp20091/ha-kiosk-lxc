@@ -10,6 +10,7 @@ import glob, os, select, struct, subprocess, time
 HOLD = 1.0     # seconds three fingers must stay down
 FINGERS = 3
 PANEL_DIR = "/home/kiosk/.config/ha-kiosk-panel"
+TOUCHED = "/run/ha-kiosk-touched"  # mtime = last touch, read by the automatic refresh
 AS_KIOSK = ["runuser", "-u", "kiosk", "--", "env", "DISPLAY=:0", "XAUTHORITY=/home/kiosk/.Xauthority"]
 EVENT = struct.Struct("llHHi")  # struct input_event on 64-bit
 EV_SYN, EV_ABS, SYN_REPORT = 0, 3, 0
@@ -50,11 +51,15 @@ def open_panel():
 
 def watch(node):
     slots, slot = {}, 0
-    since, fired = None, False
+    since, fired, marked = None, False, 0
     with open(node, "rb", buffering=0) as f:
         while True:
             if select.select([f], [], [], 0.1)[0]:
                 data = f.read(EVENT.size * 64)
+                if time.monotonic() - marked > 5:
+                    marked = time.monotonic()
+                    open(TOUCHED, "a").close()
+                    os.utime(TOUCHED)
                 for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
                     _, _, typ, code, value = EVENT.unpack_from(data, i)
                     if typ == EV_ABS and code == ABS_MT_SLOT:
