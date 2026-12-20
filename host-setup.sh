@@ -141,8 +141,10 @@ echo "Waiting for container network..."
 for i in {1..30}; do pct exec "$CTID" -- getent hosts deb.debian.org </dev/null >/dev/null 2>&1 && break; sleep 2; done
 pct push "$CTID" "$HERE/ha-kiosk.conf" /etc/ha-kiosk.conf </dev/null
 pct push "$CTID" "$HERE/container-setup.sh" /root/container-setup.sh --perms 755 </dev/null
-pct exec "$CTID" -- mkdir -p /root/ha-kiosk-files </dev/null
-for f in "$HERE"/files/*; do pct push "$CTID" "$f" "/root/ha-kiosk-files/$(basename "$f")" </dev/null; done
+pct exec "$CTID" -- mkdir -p /root/ha-kiosk-files/keyboard </dev/null
+for f in "$HERE"/files/* "$HERE"/files/keyboard/*; do
+  if [[ -f $f ]]; then pct push "$CTID" "$f" "/root/ha-kiosk-files/${f#"$HERE"/files/}" </dev/null; fi
+done
 pct exec "$CTID" -- /root/container-setup.sh "$(printf '%s' "$touch" | grep -c . || true)" </dev/null
 
 LID=/etc/systemd/logind.conf.d/ha-kiosk-lid.conf

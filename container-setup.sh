@@ -48,6 +48,9 @@ EndSection
 XORG
 
 install -m 755 /root/ha-kiosk-files/ha-kiosk /root/ha-kiosk-files/ha-kiosk-rotate /root/ha-kiosk-files/ha-kiosk-web /root/ha-kiosk-files/ha-kiosk-gesture /usr/local/bin/
+# On-screen keyboard: Debian's Chromium loads every extension in this folder.
+install -d /usr/share/chromium/extensions/ha-kiosk-keyboard
+install -m 644 /root/ha-kiosk-files/keyboard/manifest.json /root/ha-kiosk-files/keyboard/keyboard.js /usr/share/chromium/extensions/ha-kiosk-keyboard/
 # Rotation state: kiosk user records what's on screen; root sets the mode via ha-kiosk-rotate.
 install -d -o kiosk -g kiosk /var/lib/ha-kiosk
 
