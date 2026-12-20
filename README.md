@@ -54,6 +54,9 @@ so do Reload and Restart; it also closes after 3 minutes untouched. The service 
 `ha-kiosk-gesture` (`journalctl -u ha-kiosk-gesture`). A hold rather than a tap, so the fingers
 don't tap what's under them; a card under a finger may still open its more-info box.
 
+**Pull to refresh:** at the top of the dashboard, drag down with one finger and let go to reload
+the page, like on a phone.
+
 **On-screen keyboard:** selecting a text box on the kiosk screen (Home Assistant's login, search and
 dialogs, or the settings page) shows a keyboard at the bottom; **Done** hides it. It's a small
 Chromium extension, installed to `/usr/share/chromium/extensions/ha-kiosk-keyboard`, which Debian's
